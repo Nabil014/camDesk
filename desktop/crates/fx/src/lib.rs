@@ -12,16 +12,21 @@ pub struct ColorParams {
     pub contrast: f32,
     pub saturation: f32,
     pub temperature: f32,
+    pub sharpness: f32,
 }
 
 impl Default for ColorParams {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 0.0, saturation: 0.0, temperature: 0.0 }
+        Self { brightness: 0.0, contrast: 0.0, saturation: 0.0, temperature: 0.0, sharpness: 0.0 }
     }
 }
 
 impl ColorParams {
     pub fn is_neutral(self) -> bool {
+        self.color_is_neutral() && self.sharpness == 0.0
+    }
+
+    fn color_is_neutral(self) -> bool {
         self.brightness == 0.0
             && self.contrast == 0.0
             && self.saturation == 0.0
@@ -34,6 +39,7 @@ impl ColorParams {
             contrast: self.contrast.clamp(-1.0, 1.0),
             saturation: self.saturation.clamp(-1.0, 1.0),
             temperature: self.temperature.clamp(-1.0, 1.0),
+            sharpness: if self.sharpness.is_finite() { self.sharpness.clamp(0.0, 1.0) } else { 0.0 },
         }
     }
 }
@@ -45,6 +51,7 @@ pub struct ColorCorrector {
     lut_g: [u8; 256],
     lut_b: [u8; 256],
     sat: f32,
+    luma: Vec<u8>,
 }
 
 impl Default for ColorCorrector {
@@ -61,6 +68,7 @@ impl ColorCorrector {
             lut_g: [0; 256],
             lut_b: [0; 256],
             sat: 1.0,
+            luma: Vec::new(),
         };
         corrector.rebuild();
         corrector
@@ -75,14 +83,26 @@ impl ColorCorrector {
         self.rebuild();
     }
 
-    pub fn apply(&self, bgra: &mut [u8], width: usize, height: usize, stride: usize) {
+    pub fn apply(&mut self, bgra: &mut [u8], width: usize, height: usize, stride: usize) {
         if self.params.is_neutral() || width == 0 || height == 0 {
             return;
         }
-        let row_bytes = width.saturating_mul(4);
-        if stride < row_bytes || bgra.len() < stride.saturating_mul(height.saturating_sub(1)) + row_bytes {
+        let Some(row_bytes) = width.checked_mul(4) else { return };
+        let Some(required) = stride.checked_mul(height - 1).and_then(|rows| rows.checked_add(row_bytes)) else {
+            return;
+        };
+        if stride < row_bytes || bgra.len() < required {
             return;
         }
+        if !self.params.color_is_neutral() {
+            self.apply_color(bgra, row_bytes, height, stride);
+        }
+        if self.params.sharpness > 0.0 && width >= 3 && height >= 3 {
+            self.sharpen(bgra, width, height, stride);
+        }
+    }
+
+    fn apply_color(&self, bgra: &mut [u8], row_bytes: usize, height: usize, stride: usize) {
         for y in 0..height {
             let row = &mut bgra[y * stride..y * stride + row_bytes];
             for px in row.chunks_exact_mut(4) {
@@ -93,6 +113,45 @@ impl ColorCorrector {
                 px[0] = clamp_u8(luma + (b - luma) * self.sat);
                 px[1] = clamp_u8(luma + (g - luma) * self.sat);
                 px[2] = clamp_u8(luma + (r - luma) * self.sat);
+            }
+        }
+    }
+
+    fn sharpen(&mut self, bgra: &mut [u8], width: usize, height: usize, stride: usize) {
+        self.luma.resize(width * height, 0);
+        for (row, luma) in bgra.chunks(stride).zip(self.luma.chunks_exact_mut(width)) {
+            for (pixel, value) in row.chunks_exact(4).zip(luma) {
+                let b = u16::from(pixel[0]);
+                let g = u16::from(pixel[1]);
+                let r = u16::from(pixel[2]);
+                *value = ((19 * b + 183 * g + 54 * r) >> 8) as u8;
+            }
+        }
+
+        let strength = (self.params.sharpness * 256.0).round() as i32;
+        for (y, luma) in self.luma.windows(width * 3).step_by(width).enumerate() {
+            let (above, lower) = luma.split_at(width);
+            let (current, below) = lower.split_at(width);
+            let start = (y + 1) * stride + 4;
+            let pixels = bgra[start..start + (width - 2) * 4].chunks_exact_mut(4);
+            let vertical = above[1..width - 1].iter().zip(&below[1..width - 1]);
+
+            for ((pixel, horizontal), (&above, &below)) in pixels.zip(current.windows(3)).zip(vertical) {
+                let detail = 4 * i32::from(horizontal[1])
+                    - i32::from(horizontal[0])
+                    - i32::from(horizontal[2])
+                    - i32::from(above)
+                    - i32::from(below);
+                // Limita los halos y evita que el ajuste relativo cambie el color.
+                let delta = (detail * strength / 1024).clamp(-12, 12);
+                if delta != 0 {
+                    let low = pixel[0].min(pixel[1]).min(pixel[2]);
+                    let high = pixel[0].max(pixel[1]).max(pixel[2]);
+                    let safe_delta = delta.clamp(-i32::from(low), 255 - i32::from(high));
+                    for channel in &mut pixel[..3] {
+                        *channel = (i32::from(*channel) + safe_delta) as u8;
+                    }
+                }
             }
         }
     }
@@ -552,7 +611,7 @@ mod tests {
 
     #[test]
     fn neutro_no_cambia_el_pixel() {
-        let corrector = ColorCorrector::new();
+        let mut corrector = ColorCorrector::new();
         let original = [10u8, 20, 30, 255, 200, 10, 5, 128];
         let mut pixels = original;
         corrector.apply(&mut pixels, 2, 1, 8);
@@ -569,11 +628,25 @@ mod tests {
                 contrast: sign,
                 saturation: sign,
                 temperature: sign,
+                ..ColorParams::default()
             });
             corrector.apply(&mut pixels, 2, 1, 8);
             assert_eq!(pixels[3], 255);
             assert_eq!(pixels[7], 255);
         }
+    }
+
+    #[test]
+    fn nitidez_refuerza_el_borde_sin_cambiar_el_color_ni_el_relleno() {
+        let row = [60u8, 70, 80, 20, 60, 70, 80, 21, 100, 110, 120, 22, 100, 110, 120, 23, 9, 8, 7, 6];
+        let mut frame = [row, row, row].concat();
+        let mut corrector = ColorCorrector::new();
+        corrector.set(ColorParams { sharpness: 1.0, ..ColorParams::default() });
+        corrector.apply(&mut frame, 4, 3, row.len());
+
+        assert_eq!(&frame[..20], &row);
+        assert_eq!(&frame[20..40], &[60, 70, 80, 20, 50, 60, 70, 21, 110, 120, 130, 22, 100, 110, 120, 23, 9, 8, 7, 6]);
+        assert_eq!(&frame[40..], &row);
     }
 
     #[cfg(windows)]
