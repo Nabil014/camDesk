@@ -127,8 +127,8 @@ pub enum DecodeError { NeedKeyframe, Message(String) }
 impl Decoder { pub fn to_canvas_nv12(&mut self, d: &Decoded, y: &mut [u8], uv: &mut [u8], stride: usize); } // 1920x1080, barras Y=16 UV=128
 
 // fx — sobre BGRA en memoria; no conoce cellCam, el decoder ni el lienzo
-pub struct ColorParams { pub brightness: f32, pub contrast: f32, pub saturation: f32, pub temperature: f32 } // -1.0..=1.0, 0 = neutro
-pub struct ColorCorrector;         // new(); set(ColorParams); apply(bgra: &mut [u8], width, height, stride); neutro = no toca el frame
+pub struct ColorParams { pub brightness: f32, pub contrast: f32, pub saturation: f32, pub temperature: f32, pub sharpness: f32 } // color -1.0..=1.0, nitidez 0.0..=1.0
+pub struct ColorCorrector;         // new(); set(ColorParams); apply(&mut self, bgra: &mut [u8], width, height, stride); neutro = no toca el frame
 pub enum BlurAvailability { Available, NoNvidiaGpu, NoRuntime }
 pub fn blur_availability() -> BlurAvailability;  // chequeo liviano, no carga el runtime
 pub struct FxError { pub message: String }
@@ -220,8 +220,9 @@ Los efectos afectan a la preview y a la cámara virtual. No afectan a la grabaci
 
 ### Corrección de color
 
-- Brillo, contraste, saturación y temperatura (frío a cálido). Un slider por control y un botón Restablecer.
+- Brillo, contraste, saturación, temperatura (frío a cálido) y nitidez. Un slider por control y un botón Restablecer.
 - En CPU sobre BGRA: una tabla de 256 entradas por canal para brillo, contraste y temperatura, y mezcla con la luma para la saturación. Con todo en neutro no se toca el frame.
+- La nitidez refuerza el contraste local de luminancia con los cuatro píxeles vecinos. Aplica un ajuste acotado e igual a los tres canales para conservar sus diferencias. El valor 0 omite el filtro y es el predeterminado en perfiles existentes.
 
 ## Memoria compartida de la cámara virtual
 

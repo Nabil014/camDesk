@@ -374,6 +374,12 @@ impl CamdeskApp {
                 changed = true;
             }
         }
+        let mut sharpness = (self.color.sharpness * 100.0).round();
+        let shown = format!("{sharpness:.0} %");
+        if widgets::slider(ui, "Nitidez", &mut sharpness, 0.0..=100.0, &shown) {
+            self.color.sharpness = sharpness / 100.0;
+            changed = true;
+        }
         if changed {
             self.dirty = true;
             self.send_color();
@@ -1214,6 +1220,10 @@ impl CamdeskApp {
                 "contrast" => self.color.contrast = value.trim().parse().unwrap_or(0.0),
                 "saturation" => self.color.saturation = value.trim().parse().unwrap_or(0.0),
                 "temperature" => self.color.temperature = value.trim().parse().unwrap_or(0.0),
+                "sharpness" => {
+                    self.color.sharpness = value.trim().parse::<f32>().ok()
+                        .filter(|value| value.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+                }
                 "blur" => self.blur_strength = value.trim().parse().unwrap_or(0.5),
                 "auto_color" => self.auto_color = value.trim() == "1",
                 "cleanup_strong" => self.cleanup_strong = value.trim() == "1",
@@ -1250,7 +1260,7 @@ impl CamdeskApp {
             LinkMode::Wifi => "wifi",
         };
         let text = format!(
-            "mode={mode}\nip={}\nresolution={}\ncamera={}\nrotation={}\nbrightness={}\ncontrast={}\nsaturation={}\ntemperature={}\nblur={}\nsystem_audio={}\nmic={}\nmonitor={}\nmonitor_id={}\nsystem_device={}\nsystem_device_name={}\nlast_recording={}\nmirror={}\nauto_color={}\ncleanup_strong={}\n",
+            "mode={mode}\nip={}\nresolution={}\ncamera={}\nrotation={}\nbrightness={}\ncontrast={}\nsaturation={}\ntemperature={}\nsharpness={}\nblur={}\nsystem_audio={}\nmic={}\nmonitor={}\nmonitor_id={}\nsystem_device={}\nsystem_device_name={}\nlast_recording={}\nmirror={}\nauto_color={}\ncleanup_strong={}\n",
             self.ip,
             match self.resolution {
                 Resolution::P720 => "720",
@@ -1265,6 +1275,7 @@ impl CamdeskApp {
             self.color.contrast,
             self.color.saturation,
             self.color.temperature,
+            self.color.sharpness,
             self.blur_strength,
             if self.system_audio { "1" } else { "0" },
             if self.mic_on { "1" } else { "0" },
